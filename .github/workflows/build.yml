@@ -1,51 +1,27 @@
 name: 말로폰 빌드
 on:
   workflow_dispatch:
-  # 맥 서버가 배정될 때까지 다시 신청한다. 한 번이라도 배정되면 아래 check가 멈춘다.
-  schedule:
-    - cron: '3-59/10 * * * *'
+    inputs:
+      attempt:
+        description: 몇 번째 시도인지
+        default: '1'
   push:
     branches: [main]
     paths: [malropon-source.tar.xz, .github/workflows/build.yml]
 permissions:
   contents: read
-  actions: read
 concurrency:
   group: malropon
   cancel-in-progress: false
 jobs:
-  check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      go: ${{ steps.look.outputs.go }}
-    steps:
-      - id: look
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-          EVENT: ${{ github.event_name }}
-        run: |
-          go=true
-          if [ "$EVENT" = schedule ]; then
-            ids=$(gh api "repos/$REPO/actions/workflows/build.yml/runs?head_sha=$SHA&per_page=100" --jq '.workflow_runs[] | select(.status=="completed" and .conclusion!="cancelled") | .id')
-            tries=0
-            for id in $ids; do
-              tries=$((tries+1))
-              # 맥이 실제로 잡혀 돌았던 적이 있으면 성공이든 코드 오류든 자동 재신청을 멈춘다.
-              ran=$(gh api "repos/$REPO/actions/runs/$id/jobs?filter=all" --jq '[.jobs[] | select(.name=="ios-build" and ((.steps // []) | length) > 1)] | length')
-              if [ "$ran" -gt 0 ]; then go=false; echo "already ran on a Mac: $id"; break; fi
-            done
-            if [ "$tries" -ge 60 ]; then go=false; echo "too many tries"; fi
-          fi
-          echo "go=$go" | tee -a "$GITHUB_OUTPUT"
   ios-build:
-    needs: check
-    if: needs.check.outputs.go == 'true'
+    outputs:
+      started: ${{ steps.start.outputs.started }}
     runs-on: xcode-27
     timeout-minutes: 90
     steps:
+      - id: start
+        run: echo started=true >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
       - name: Unpack source
         run: |
@@ -94,3 +70,21 @@ jobs:
           name: malropon
           path: build/malropon.ipa
           if-no-files-found: error
+  # GitHub에 빈 맥이 없어 시작도 못 했을 때만 다시 신청한다. 코드 오류면 멈춘다.
+  retry:
+    needs: ios-build
+    if: always() && needs.ios-build.result != 'success' && needs.ios-build.outputs.started != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ATTEMPT: ${{ inputs.attempt || '1' }}
+        run: |
+          next=$((ATTEMPT + 1))
+          if [ "$next" -gt 60 ]; then echo "60번 시도해 멈춤"; exit 0; fi
+          gh workflow run build.yml --repo "$REPO" --ref main -f attempt="$next"
+          echo "::notice::맥이 배정되지 않아 $next 번째로 다시 신청함"
