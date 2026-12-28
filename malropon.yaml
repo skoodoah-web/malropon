@@ -1,0 +1,13 @@
+# 말로폰용 Clash Mi 설정
+# 10.7.0.1 로 가는 연결만 이 아이폰으로 되돌리고, 나머지 인터넷은 그대로 직접 연결한다.
+# 외부 프록시 서버는 쓰지 않는다.
+mode: rule
+tun:
+  enable: true
+  loopback-address:
+    - 10.7.0.1
+proxies:
+  - name: 직접 연결
+    type: direct
+rules:
+  - MATCH,DIRECT
